@@ -1,35 +1,26 @@
 ﻿'use client'
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { signOut, useSession } from 'next-auth/react'
 import { GitFork, Star, Lock, Globe, Loader2, ChevronDown } from 'lucide-react'
 import { GitHubRepo } from '@/lib/github-repos'
 import { GitHubOrg } from '@/lib/github-orgs'
 import Link from 'next/link'
 
-type Context = {
-  type: 'user' | 'org'
-  login: string
-  avatarUrl?: string
-}
+type Context = { type: 'user' } | { type: 'org'; login: string }
 
 export default function DashboardPage() {
   const { data: session } = useSession()
   const [repos, setRepos] = useState<GitHubRepo[]>([])
   const [orgs, setOrgs] = useState<GitHubOrg[]>([])
-  const [context, setContext] = useState<Context | null>(() => null)
+  const [orgsFailed, setOrgsFailed] = useState(false)
+  const [context, setContext] = useState<Context>({ type: 'user' })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [showOrgMenu, setShowOrgMenu] = useState(false)
 
-  // Set default context once session loads
-  const hasSetContext = useRef(false)
-  useEffect(() => {
-    if (session?.user?.username && !hasSetContext.current) {
-      hasSetContext.current = true
-      setContext({ type: 'user', login: session.user.username })
-    }
-  }, [session])
+  const personalName = session?.user?.username ?? session?.user?.name ?? 'Dashboard'
+  const selectedOrg = context.type === 'org' ? context.login : null
 
   // Fetch orgs list once
   useEffect(() => {
@@ -37,9 +28,11 @@ export default function DashboardPage() {
       try {
         const res = await fetch('/api/orgs')
         const data = await res.json()
-        if (data.orgs) setOrgs(data.orgs)
+        if (!res.ok) throw new Error(data.error)
+        setOrgs(data.orgs)
       } catch {
-        // orgs are optional — fail silently
+        // orgs are optional — show a hint, keep personal repos usable
+        setOrgsFailed(true)
       }
     }
     fetchOrgs()
@@ -47,25 +40,28 @@ export default function DashboardPage() {
 
   // Fetch repos whenever context changes
   useEffect(() => {
-    if (!context) return
+    let stale = false // set when the user switches before this finishes
     const fetchRepos = async () => {
       setLoading(true)
       setError(null)
       try {
         const url = context.type === 'org'
-          ? `/api/repos/org?org=${context.login}`
+          ? `/api/repos/org?org=${encodeURIComponent(context.login)}`
           : '/api/repos'
         const res = await fetch(url)
         const data = await res.json()
         if (!res.ok) throw new Error(data.error)
-        setRepos(data.repos)
+        if (!stale) setRepos(data.repos)
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load repos')
+        if (!stale) setError(err instanceof Error ? err.message : 'Failed to load repos')
       } finally {
-        setLoading(false)
+        if (!stale) setLoading(false)
       }
     }
     fetchRepos()
+    return () => {
+      stale = true
+    }
   }, [context])
 
   const switchContext = (newContext: Context) => {
@@ -85,7 +81,7 @@ export default function DashboardPage() {
                 className="flex items-center gap-2 text-2xl font-bold"
                 style={{ color: 'var(--text-1)' }}
               >
-                {context?.login ?? session?.user?.name ?? 'Dashboard'}
+                {selectedOrg ?? personalName}
                 {orgs.length > 0 && (
                   <ChevronDown
                     size={18}
@@ -108,20 +104,15 @@ export default function DashboardPage() {
                 >
                   {/* Personal account */}
                   <button
-                    onClick={() =>
-                      switchContext({
-                        type: 'user',
-                        login: session?.user?.username ?? '',
-                      })
-                    }
+                    onClick={() => switchContext({ type: 'user' })}
                     className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm transition-all hover:opacity-80"
                     style={{
-                      color: context?.type === 'user' ? 'var(--accent)' : 'var(--text-1)',
-                      background: context?.type === 'user' ? 'var(--accent-dim)' : 'transparent',
+                      color: context.type === 'user' ? 'var(--accent)' : 'var(--text-1)',
+                      background: context.type === 'user' ? 'var(--accent-dim)' : 'transparent',
                     }}
                   >
                     <Globe size={13} />
-                    {session?.user?.username}
+                    {personalName}
                     <span className="mono ml-auto text-xs" style={{ color: 'var(--text-3)' }}>
                       personal
                     </span>
@@ -136,8 +127,8 @@ export default function DashboardPage() {
                       }
                       className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm transition-all hover:opacity-80"
                       style={{
-                        color: context?.login === org.login ? 'var(--accent)' : 'var(--text-1)',
-                        background: context?.login === org.login ? 'var(--accent-dim)' : 'transparent',
+                        color: selectedOrg === org.login ? 'var(--accent)' : 'var(--text-1)',
+                        background: selectedOrg === org.login ? 'var(--accent-dim)' : 'transparent',
                       }}
                     >
                       <Lock size={13} />
@@ -154,6 +145,11 @@ export default function DashboardPage() {
             <p className="mono mt-1 text-xs" style={{ color: 'var(--text-3)' }}>
               {repos.length} repos
             </p>
+            {orgsFailed && (
+              <p className="mono mt-1 text-xs" style={{ color: 'var(--text-3)' }}>
+                Couldn&apos;t load organizations. Sign out and in again to grant access.
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-3">
@@ -202,7 +198,7 @@ export default function DashboardPage() {
             {repos.map((repo) => (
               <Link
                 key={repo.id}
-                href={`/dashboard/${repo.name}?owner=${context?.login}`}
+                href={`/dashboard/${repo.name}?owner=${repo.fullName.split('/')[0]}`}
                 className="block rounded-xl p-4 transition-all hover:border-white/10"
                 style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
               >
@@ -213,7 +209,7 @@ export default function DashboardPage() {
                     <Globe size={13} style={{ color: 'var(--text-3)' }} />
                   )}
                   <span className="text-sm font-medium" style={{ color: 'var(--text-1)' }}>
-                    {repo.name}
+                    {repo.fullName}
                   </span>
                 </div>
                 {repo.description && (

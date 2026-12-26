@@ -14,8 +14,8 @@ DevPulse connects to your GitHub account and turns raw pull request activity int
 |---|---|
 | **PR Analytics** | Cycle time, merge rate, time to first review per repo |
 | **Team Velocity** | Weekly contributor breakdown — PRs opened vs reviews given |
-| **AI Code Review** | Llama 3.3 70B reads every diff, assigns a risk level, and surfaces actionable review points |
-| **Slack Alerts** | Automated Block Kit messages for PRs open 3+ days with no reviews |
+| **AI Code Review** | Gemini Helium (or GPT-OSS 120B on Groq for private repos) reads a PR's diff on demand, assigns a risk level, and surfaces actionable review points |
+| **Slack Alerts** | Block Kit message listing PRs open 3+ days with no reviews, sent on demand from the settings page |
 | **Org Switching** | Toggle between personal repos and any GitHub organizations you belong to |
 | **Recharts Dashboard** | PR activity line chart, cycle time bar chart, contributor activity chart |
 
@@ -37,14 +37,15 @@ DevPulse connects to your GitHub account and turns raw pull request activity int
 **APIs**
 - GitHub REST API via Octokit (repo fetching, PR diffs)
 - GitHub GraphQL API (PR analytics, reviews, timelines)
-- Groq API — `llama-3.3-70b-versatile` for AI reviews
+- Gemini API — `gemini-helium` for AI reviews of public repos
+- Groq API — `openai/gpt-oss-120b` for private repos, and as the fallback when Gemini fails
 - Slack Web API + Block Kit for formatted alerts
 
 **Infrastructure**
 - Vercel (deployment + serverless functions)
 - Sentry (error monitoring + performance)
-- GitHub Actions (CI — typecheck + lint on every push)
-- Security headers (X-Frame-Options, CSP, Referrer-Policy)
+- GitHub Actions (CI — typecheck, lint + tests on pushes to `main` and PRs)
+- Security headers (X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy)
 
 ---
 
@@ -55,12 +56,12 @@ devpulse/
 ├── app/
 │   ├── (auth)/login/          # GitHub OAuth login page
 │   ├── api/
-│   │   ├── ai-review/         # POST — Groq diff analysis
+│   │   ├── ai-review/         # POST — AI diff analysis
 │   │   ├── orgs/              # GET — user's GitHub orgs
 │   │   ├── prs/               # GET — GraphQL PR fetch + metrics
 │   │   ├── repos/             # GET — REST repo list with TTL cache
 │   │   ├── repos/org/         # GET — org-scoped repo list
-│   │   └── slack/             # OAuth connect, callback, alert, status
+│   │   └── slack/             # OAuth connect, callback, alert, status, settings
 │   ├── dashboard/
 │   │   ├── page.tsx           # Repo grid with org switcher
 │   │   ├── settings/          # Slack integration settings
@@ -81,7 +82,9 @@ devpulse/
 │   ├── chart-data.ts          # Data transforms for Recharts
 │   ├── slack.ts               # Block Kit builder + message sender
 │   ├── repo-cache.ts          # TTL-based DB cache for repos
-│   └── rate-limit.ts          # Upstash Redis rate limiter
+│   └── rate-limit.ts          # Per-user limits (Upstash, or in-memory)
+│   ├── token-crypto.ts        # AES-256-GCM encryption for stored tokens
+│   ├── api-response.ts        # Shared API error + 429 responses
 └── prisma/
     └── schema.prisma          # User, Account, Session, RepoCache, SlackIntegration
 ```
@@ -93,7 +96,7 @@ devpulse/
 ```
 GitHub OAuth
      ↓
-NextAuth stores access token in PostgreSQL (Account table)
+NextAuth stores encrypted access token in PostgreSQL (Account table)
      ↓
 Dashboard loads → checks RepoCache (TTL: 5 min)
      ↓ cache miss
@@ -105,7 +108,7 @@ pr-metrics.ts computes cycle time, merge rate, contributor stats
      ↓
 Recharts renders charts from transformed data
      ↓
-Click "Generate AI Review" → fetch PR diff → Groq API
+Click "Generate AI Review" → fetch PR diff → Gemini (public repos) or Groq (private repos, fallback)
      ↓
 Structured JSON response → risk badge + review points
 ```
@@ -116,10 +119,11 @@ Structured JSON response → risk badge + review points
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 20.19+
 - PostgreSQL database ([Neon](https://neon.tech) free tier works)
 - GitHub OAuth App
-- [Groq](https://console.groq.com) API key (free)
+- [Gemini](https://aistudio.google.com/apikey) API key (free) — reviews public repos
+- [Groq](https://console.groq.com/keys) API key (free) — reviews private repos and backs up Gemini
 - Slack App (optional — for alerts)
 
 ### 1. Clone and install
@@ -143,16 +147,22 @@ GITHUB_CLIENT_ID=""
 GITHUB_CLIENT_SECRET=""
 
 # NextAuth
-NEXTAUTH_SECRET=""        # openssl rand -base64 32
+NEXTAUTH_SECRET=""        # openssl rand -base64 32 (also encrypts stored tokens)
 NEXTAUTH_URL="http://localhost:3000"
 
-# AI — console.groq.com (free)
+# AI — aistudio.google.com/apikey (free, public repos)
+GOOGLE_GENERATIVE_AI_API_KEY=""
+# AI — console.groq.com/keys (free, private repos and fallback)
 GROQ_API_KEY=""
 
 # Slack — api.slack.com/apps (optional)
 SLACK_CLIENT_ID=""
 SLACK_CLIENT_SECRET=""
 SLACK_REDIRECT_URI="http://localhost:3000/api/slack/callback"
+
+# Upstash Redis (optional — shares rate limits across server instances)
+UPSTASH_REDIS_REST_URL=""
+UPSTASH_REDIS_REST_TOKEN=""
 ```
 
 ### 3. Database setup
@@ -183,8 +193,8 @@ Open [http://localhost:3000](http://localhost:3000) and sign in with GitHub.
 
 The app is deployed on Vercel. Every push to `main` triggers:
 
-1. GitHub Actions CI — typecheck + lint
-2. Vercel build + deploy (only if CI passes)
+1. GitHub Actions CI — typecheck, lint + tests
+2. Vercel build + deploy
 
 To deploy your own instance:
 
@@ -208,8 +218,8 @@ GitHub access tokens are sensitive. Database sessions can be revoked server-side
 **Why TTL cache for repos?**
 GitHub's REST API has a 5,000 req/hour rate limit. Caching repo lists for 5 minutes means a user can refresh their dashboard repeatedly without burning through the quota. PRs are fetched fresh on demand since staleness matters more there.
 
-**Why Groq over OpenAI?**
-Free tier with generous rate limits, sub-second latency on `llama-3.3-70b-versatile`, and no credit card required — ideal for a portfolio project that needs to stay live.
+**Why two AI providers?**
+Both have free tiers. Gemini Helium is the stronger model, but Google may use free tier prompts to improve its products, so code from private repos only ever goes to Groq. Groq also takes over for public repos when Gemini hits its limit or fails.
 
 ---
 

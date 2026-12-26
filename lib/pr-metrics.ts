@@ -1,4 +1,4 @@
-import { PullRequest } from '@/lib/github-prs'
+import type { PullRequest, PRReview } from '@/lib/github-prs'
 
 /**
  * All computed metrics for a single repo.
@@ -10,8 +10,8 @@ export type RepoMetrics = {
   openPRs: number
   closedPRs: number
   mergeRate: number              // percentage 0-100
-  avgCycleTimeHours: number      // open → merged
-  avgTimeToFirstReviewHours: number
+  avgCycleTimeHours: number | null // open → merged, null if nothing merged
+  avgTimeToFirstReviewHours: number | null // null if nothing reviewed
   contributorStats: ContributorStat[]
 }
 
@@ -28,6 +28,14 @@ export type ContributorStat = {
 function hoursBetween(start: string, end: string): number {
   const ms = new Date(end).getTime() - new Date(start).getTime()
   return ms / (1000 * 60 * 60)
+}
+
+/**
+ * Reviews from people other than the PR's author.
+ * GitHub records an author's comments on their own diff as reviews too.
+ */
+export function getPeerReviews(pr: PullRequest): PRReview[] {
+  return pr.reviews.filter((review) => review.author !== pr.author)
 }
 
 /**
@@ -54,19 +62,19 @@ export function computeMetrics(prs: PullRequest[]): RepoMetrics {
     .map((pr) => hoursBetween(pr.createdAt, pr.mergedAt!))
 
   const avgCycleTimeHours = cycleTimes.length === 0
-    ? 0
+    ? null
     : Math.round(cycleTimes.reduce((a, b) => a + b, 0) / cycleTimes.length)
 
-  // Avg time to first review — only PRs that have at least one review
+  // Avg time to first review — only PRs reviewed by someone else
   const reviewTimes = prs
-    .filter((pr) => pr.reviews.length > 0)
-    .map((pr) => {
-      const firstReview = pr.reviews[0] // already ordered by date from API
-      return hoursBetween(pr.createdAt, firstReview.submittedAt)
-    })
+    .map((pr) => ({ pr, reviews: getPeerReviews(pr) }))
+    .filter(({ reviews }) => reviews.length > 0)
+    .map(({ pr, reviews }) =>
+      Math.min(...reviews.map((r) => hoursBetween(pr.createdAt, r.submittedAt)))
+    )
 
   const avgTimeToFirstReviewHours = reviewTimes.length === 0
-    ? 0
+    ? null
     : Math.round(reviewTimes.reduce((a, b) => a + b, 0) / reviewTimes.length)
 
   // Contributor stats — aggregate per username
@@ -87,7 +95,7 @@ export function computeMetrics(prs: PullRequest[]): RepoMetrics {
 
   // Count reviews given per person
   prs.forEach((pr) => {
-    pr.reviews.forEach((review) => {
+    getPeerReviews(pr).forEach((review) => {
       const existing = contributorMap.get(review.author) ?? {
         username: review.author,
         prsOpened: 0,

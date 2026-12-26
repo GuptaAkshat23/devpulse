@@ -8,7 +8,7 @@ import { githubGraphQL } from '@/lib/github-graphql'
 export type PRReview = {
   author: string
   submittedAt: string
-  state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED'
+  state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
 }
 
 /**
@@ -51,7 +51,7 @@ type GraphQLResponse = {
         reviews: {
           nodes: Array<{
             author: { login: string } | null
-            submittedAt: string
+            submittedAt: string | null // null while the review is unsubmitted
             state: string
           }>
         }
@@ -72,12 +72,18 @@ type GraphQLResponse = {
  * 50 is a safe default that leaves room for nested nodes (reviews).
  */
 const PR_QUERY = `
-  query GetPullRequests($owner: String!, $repo: String!, $first: Int!, $after: String) {
+  query GetPullRequests(
+    $owner: String!
+    $repo: String!
+    $first: Int!
+    $after: String
+    $states: [PullRequestState!]
+  ) {
     repository(owner: $owner, name: $repo) {
       pullRequests(
         first: $first
         after: $after
-        states: [OPEN, MERGED, CLOSED]
+        states: $states
         orderBy: { field: CREATED_AT, direction: DESC }
       ) {
         nodes {
@@ -91,7 +97,7 @@ const PR_QUERY = `
           closedAt
           additions
           deletions
-          reviews(first: 10) {
+          reviews(first: 30) {
             nodes {
               author { login }
               submittedAt
@@ -108,9 +114,14 @@ const PR_QUERY = `
   }
 `
 
+const PAGE_SIZE = 50
+
+/** Caps the pages fetched, so huge repos don't time out. */
+export const MAX_PRS = 500
+
 /**
- * Fetches all PRs for a given repo using GraphQL.
- * Handles pagination — keeps fetching until no more pages.
+ * Fetches a repo's most recent PRs using GraphQL, newest first.
+ * `truncated` is true if the repo has more than MAX_PRS.
  *
  * owner: the GitHub username or org name e.g. "akshat"
  * repo:  the repo name e.g. "devpulse"
@@ -118,24 +129,20 @@ const PR_QUERY = `
 export async function getRepoPRs(
   accessToken: string,
   owner: string,
-  repo: string
-): Promise<PullRequest[]> {
+  repo: string,
+  { states = ['OPEN', 'MERGED', 'CLOSED'] }: { states?: PullRequest['state'][] } = {}
+): Promise<{ prs: PullRequest[]; truncated: boolean }> {
   const allPRs: PullRequest[] = []
   let hasNextPage = true
   let cursor: string | null = null
 
-  // Keep fetching pages until GitHub says there are no more
-  while (hasNextPage) {
+  while (hasNextPage && allPRs.length < MAX_PRS) {
     const response: GraphQLResponse = await githubGraphQL<GraphQLResponse>(
-  accessToken,
-  PR_QUERY,
-  { owner, repo, first: 50, after: cursor }
-)
-
-const { nodes, pageInfo }: {
-  nodes: GraphQLResponse['repository']['pullRequests']['nodes']
-  pageInfo: GraphQLResponse['repository']['pullRequests']['pageInfo']
-} = response.repository.pullRequests
+      accessToken,
+      PR_QUERY,
+      { owner, repo, states, first: PAGE_SIZE, after: cursor }
+    )
+    const { nodes, pageInfo } = response.repository.pullRequests
 
     // Map raw GraphQL response → our clean PullRequest type
     const mapped: PullRequest[] = nodes.map((pr) => ({
@@ -149,11 +156,16 @@ const { nodes, pageInfo }: {
       closedAt: pr.closedAt,
       additions: pr.additions,
       deletions: pr.deletions,
-      reviews: pr.reviews.nodes.map((r) => ({
-        author: r.author?.login ?? 'ghost',
-        submittedAt: r.submittedAt,
-        state: r.state as PRReview['state'],
-      })),
+      // Skip the viewer's own unsubmitted (PENDING) reviews
+      reviews: pr.reviews.nodes.flatMap((r) =>
+        r.submittedAt
+          ? [{
+              author: r.author?.login ?? 'ghost',
+              submittedAt: r.submittedAt,
+              state: r.state as PRReview['state'],
+            }]
+          : []
+      ),
     }))
 
     allPRs.push(...mapped)
@@ -161,5 +173,5 @@ const { nodes, pageInfo }: {
     cursor = pageInfo.endCursor
   }
 
-  return allPRs
+  return { prs: allPRs, truncated: hasNextPage }
 }

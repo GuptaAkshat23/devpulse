@@ -4,7 +4,7 @@ declare module 'next-auth' {
   interface Session {
     user: {
       id: string
-      username: string
+      username?: string // missing if the GitHub lookup failed
     } & DefaultSession['user']
   }
 }

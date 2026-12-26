@@ -1,54 +1,93 @@
 import { prisma } from '@/lib/prisma'
+import { decryptToken } from '@/lib/token-crypto'
+
+export const DEFAULT_CHANNEL = 'general'
+
+// Slack rejects messages with more than 50 blocks
+const MAX_LISTED_PRS = 40
+const MAX_TITLE_LENGTH = 200
+
+export type SlackSendResult = { ok: true } | { ok: false; reason: string }
+
+function describeSlackError(code: string, channel: string): string {
+  switch (code) {
+    case 'channel_not_found':
+    case 'is_archived':
+      return `Slack channel ${channel} was not found. Choose another channel.`
+    case 'not_in_channel':
+      return `Invite the DevPulse app to ${channel}, or choose another channel.`
+    case 'invalid_auth':
+    case 'account_inactive':
+    case 'token_revoked':
+      return 'Slack access has expired. Disconnect and connect Slack again.'
+    default:
+      return `Slack rejected the message (${code}).`
+  }
+}
 
 /**
- * Sends a Block Kit message to the user's connected Slack channel.
- * Returns true if successful, false if no integration or send failed.
+ * Sends a Block Kit message to the user's chosen Slack channel.
  */
 export async function sendSlackMessage(
   userId: string,
   blocks: object[],
   text: string // fallback text for notifications
-): Promise<boolean> {
+): Promise<SlackSendResult> {
   const integration = await prisma.slackIntegration.findUnique({
     where: { userId },
   })
+  if (!integration) return { ok: false, reason: 'Slack is not connected.' }
 
-  if (!integration?.botToken) return false
+  const channel = `#${integration.channelName ?? DEFAULT_CHANNEL}`
 
-  // Use configured channel or default to general
-  const channel = integration.channelId ?? '#general'
+  let token: string
+  try {
+    token = decryptToken(integration.botToken)
+  } catch {
+    return { ok: false, reason: describeSlackError('invalid_auth', channel) }
+  }
 
   const res = await fetch('https://slack.com/api/chat.postMessage', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${integration.botToken}`,
+      'Content-Type': 'application/json; charset=utf-8',
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ channel, blocks, text }),
   })
 
   const data = await res.json()
-
   if (!data.ok) {
     console.error('Slack send error:', data.error)
-    return false
+    return { ok: false, reason: describeSlackError(data.error, channel) }
   }
-
-  return true
+  return { ok: true }
 }
 
-/**
- * Builds a Block Kit message for a stale PR alert.
- * Stale = open for more than 3 days with no reviews.
- */
-export function buildStalePRBlocks(prs: {
+/** Escapes the characters Slack treats as markup, so titles can't inject links or mentions. */
+function escapeSlack(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+export type StalePR = {
   title: string
   number: number
   author: string
   repo: string
   url: string
   daysOpen: number
-}[]): object[] {
+}
+
+/**
+ * Builds a Block Kit message for a stale PR alert, longest-waiting first.
+ * Stale = open for 3 or more days with no reviews.
+ */
+export function buildStalePRBlocks(prs: StalePR[], appUrl: string): object[] {
+  const listed = [...prs]
+    .sort((a, b) => b.daysOpen - a.daysOpen)
+    .slice(0, MAX_LISTED_PRS)
+  const hidden = prs.length - listed.length
+
   return [
     {
       type: 'header',
@@ -61,21 +100,23 @@ export function buildStalePRBlocks(prs: {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `*${prs.length} PR${prs.length !== 1 ? 's' : ''}* have been open for 3+ days with no reviews.`,
+        text:
+          `*${prs.length} PR${prs.length !== 1 ? 's have' : ' has'}* been open for 3+ days with no reviews.` +
+          (hidden > 0 ? ` Showing the ${listed.length} oldest.` : ''),
       },
     },
     { type: 'divider' },
-    ...prs.map((pr) => ({
+    ...listed.map((pr) => ({
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `*<${pr.url}|#${pr.number} ${pr.title}>*\n${pr.repo} · opened by @${pr.author} · *${pr.daysOpen} days* open`,
+        text: `*<${pr.url}|#${pr.number} ${escapeSlack(pr.title.slice(0, MAX_TITLE_LENGTH))}>*\n${pr.repo} · opened by ${escapeSlack(pr.author)} · *${pr.daysOpen} days* open`,
       },
       accessory: {
         type: 'button',
         text: { type: 'plain_text', text: 'Review PR' },
         url: pr.url,
-        action_id: `review_pr_${pr.number}`,
+        action_id: `review_pr_${pr.repo}_${pr.number}`,
       },
     })),
     { type: 'divider' },
@@ -84,7 +125,7 @@ export function buildStalePRBlocks(prs: {
       elements: [
         {
           type: 'mrkdwn',
-          text: 'Sent by <http://localhost:3000|DevPulse> · Configure alerts in your dashboard',
+          text: `Sent by <${appUrl}|DevPulse>`,
         },
       ],
     },
