@@ -1,6 +1,5 @@
 import { getOctokit } from '@/lib/github'
-import { RateLimitError, GitHubAPIError } from '@/lib/github-errors'
-import { RequestError } from '@octokit/request-error'
+import { toGitHubError } from '@/lib/github-errors'
 
 /**
  * The shape of GitHub profile data we care about.
@@ -42,17 +41,6 @@ export async function getGitHubProfile(
       following: data.following,
     }
   } catch (error) {
-    // RequestError is Octokit's own error type
-    if (error instanceof RequestError) {
-      if (error.status === 403) {
-        // GitHub puts rate limit reset time in the response headers
-        const resetAt = new Date(
-          Number(error.response?.headers['x-ratelimit-reset']) * 1000
-        )
-        throw new RateLimitError(resetAt)
-      }
-      throw new GitHubAPIError(error.message, error.status)
-    }
-    throw error
+    throw toGitHubError(error)
   }
 }

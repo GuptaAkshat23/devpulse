@@ -1,98 +1,89 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { apiErrorResponse, enforceRateLimit } from '@/lib/api-response'
 import { getGitHubAccessToken } from '@/lib/get-access-token'
 import { getRepoPRs } from '@/lib/github-prs'
+import { getPeerReviews } from '@/lib/pr-metrics'
 import { getUserRepos } from '@/lib/github-repos'
-import { sendSlackMessage, buildStalePRBlocks } from '@/lib/slack'
-import { NextResponse } from 'next/server'
+import { sendSlackMessage, buildStalePRBlocks, type StalePR } from '@/lib/slack'
+import { NextRequest, NextResponse } from 'next/server'
 
 const STALE_DAYS = 3
+const MAX_REPOS = 10
+const DAY_MS = 1000 * 60 * 60 * 24
 
 /**
  * POST /api/slack/alert
- * Finds stale PRs across all repos and sends a Slack alert.
- * Called manually from settings or by a cron job.
+ * Finds stale PRs in the user's most recently updated repos and sends a
+ * Slack alert. Triggered from the settings page.
  */
-export async function POST() {
+export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session?.user?.id || !session?.user?.username) {
+  if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  const limited = await enforceRateLimit('slack-alert', session.user.id)
+  if (limited) return limited
+
   try {
     const accessToken = await getGitHubAccessToken(session.user.id)
-    const repos = await getUserRepos(accessToken)
+    const repos = (await getUserRepos(accessToken)).slice(0, MAX_REPOS)
 
-    const stalePRs: {
-      title: string
-      number: number
-      author: string
-      repo: string
-      url: string
-      daysOpen: number
-    }[] = []
-
-    // Check each repo for stale PRs
-    for (const repo of repos.slice(0, 10)) { // limit to 10 repos
-      try {
-        const prs = await getRepoPRs(
-          accessToken,
-          session.user.username,
-          repo.name
-        )
-
-        const stale = prs.filter((pr) => {
-          if (pr.state !== 'OPEN') return false
-          if (pr.reviews.length > 0) return false // has reviews
-
-          const daysOpen =
-            (Date.now() - new Date(pr.createdAt).getTime()) /
-            (1000 * 60 * 60 * 24)
-
-          return daysOpen >= STALE_DAYS
+    const results = await Promise.allSettled(
+      repos.map(async (repo): Promise<StalePR[]> => {
+        // The owner may be an org or another user, not the signed-in user
+        const [owner] = repo.fullName.split('/')
+        const { prs } = await getRepoPRs(accessToken, owner, repo.name, {
+          states: ['OPEN'],
         })
-
-        stale.forEach((pr) => {
-          const daysOpen = Math.floor(
-            (Date.now() - new Date(pr.createdAt).getTime()) /
-              (1000 * 60 * 60 * 24)
+        return prs
+          .map((pr) => ({
+            pr,
+            daysOpen: Math.floor((Date.now() - Date.parse(pr.createdAt)) / DAY_MS),
+          }))
+          .filter(
+            ({ pr, daysOpen }) =>
+              daysOpen >= STALE_DAYS && getPeerReviews(pr).length === 0
           )
-          stalePRs.push({
+          .map(({ pr, daysOpen }) => ({
             title: pr.title,
             number: pr.number,
             author: pr.author,
-            repo: repo.name,
-            url: `https://github.com/${session.user.username}/${repo.name}/pull/${pr.number}`,
+            repo: repo.fullName,
+            url: `https://github.com/${repo.fullName}/pull/${pr.number}`,
             daysOpen,
-          })
-        })
-      } catch {
-        // Skip repos we can't access
-        continue
-      }
-    }
-
-    if (stalePRs.length === 0) {
-      return NextResponse.json({
-        message: 'No stale PRs found',
-        sent: false,
+          }))
       })
-    }
-
-    const blocks = buildStalePRBlocks(stalePRs)
-    const sent = await sendSlackMessage(
-      session.user.id,
-      blocks,
-      `⚠️ ${stalePRs.length} stale PR(s) need attention`
     )
 
+    const failures = results.filter((r) => r.status === 'rejected')
+    // Don't report "no stale PRs" when nothing could be checked
+    if (failures.length > 0 && failures.length === results.length) {
+      throw failures[0].reason
+    }
+    const skipped =
+      failures.length > 0 ? ` ${failures.length} repo(s) could not be checked.` : ''
+
+    const stalePRs = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
+    if (stalePRs.length === 0) {
+      return NextResponse.json({ message: `No stale PRs found.${skipped}`, sent: false })
+    }
+
+    const result = await sendSlackMessage(
+      session.user.id,
+      buildStalePRBlocks(stalePRs, process.env.NEXTAUTH_URL ?? req.nextUrl.origin),
+      `⚠️ ${stalePRs.length} stale PR(s) need attention`
+    )
+    if (!result.ok) {
+      return NextResponse.json({ error: result.reason }, { status: 502 })
+    }
+
     return NextResponse.json({
-      message: sent ? 'Alert sent' : 'No Slack integration found',
-      stalePRs: stalePRs.length,
-      sent,
+      message: `Alert sent for ${stalePRs.length} stale PR(s).${skipped}`,
+      sent: true,
     })
   } catch (error) {
-    console.error('Slack alert error:', error)
-    return NextResponse.json({ error: 'Failed to send alert' }, { status: 500 })
+    return apiErrorResponse(error, 'Failed to send alert')
   }
 }

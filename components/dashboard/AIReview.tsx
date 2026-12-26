@@ -9,16 +9,10 @@ import {
   Loader2,
   ChevronDown,
 } from 'lucide-react'
+import type { AIReviewResult } from '@/lib/ai-review'
 
-type ReviewData = {
-  summary: string
-  riskLevel: 'low' | 'medium' | 'high'
-  riskReason: string
-  reviewPoints: string[]
-  positives: string[]
-}
 
-function getRiskStyle(level: ReviewData['riskLevel']) {
+function getRiskStyle(level: AIReviewResult['riskLevel']) {
   switch (level) {
     case 'low':
       return { color: '#3dd68c', bg: '#3dd68c22', icon: CheckCircle, label: 'Low Risk' }
@@ -37,14 +31,14 @@ type Props = {
 }
 
 export function AIReview({ owner, repo, prNumber, prTitle }: Props) {
-  const [review, setReview] = useState<ReviewData | null>(null)
-  const [parseError, setParseError] = useState(false)
+  const [review, setReview] = useState<AIReviewResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [expanded, setExpanded] = useState(false)
 
   const handleReview = async () => {
     setReview(null)
-    setParseError(false)
+    setError(null)
     setLoading(true)
 
     try {
@@ -54,24 +48,13 @@ export function AIReview({ owner, repo, prNumber, prTitle }: Props) {
         body: JSON.stringify({ owner, repo, prNumber, prTitle }),
       })
 
-      if (!res.ok) throw new Error('API error')
-
       const data = await res.json()
-      const text = data.result
+      if (!res.ok) throw new Error(data.error)
 
-      try {
-        const clean = text
-          .replace(/```json/g, '')
-          .replace(/```/g, '')
-          .trim()
-        const parsed = JSON.parse(clean) as ReviewData
-        setReview(parsed)
-        setExpanded(true)
-      } catch {
-        setParseError(true)
-      }
-    } catch {
-      setParseError(true)
+      setReview(data.review)
+      setExpanded(true)
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Failed to generate review')
     } finally {
       setLoading(false)
     }
@@ -100,17 +83,17 @@ export function AIReview({ owner, repo, prNumber, prTitle }: Props) {
             style={{ color: 'var(--accent)' }}
           >
             <Loader2 size={11} className="animate-spin" />
-            Analyzing diff with GPT-4o...
+            Analyzing diff...
           </div>
         </div>
       )}
 
-      {parseError && (
+      {error && (
         <div
           className="px-4 py-3 text-xs"
           style={{ color: '#f87171', background: '#2a1a1a' }}
         >
-          Failed to parse AI response.{' '}
+          {error}{' '}
           <button onClick={handleReview} className="underline">
             Retry
           </button>

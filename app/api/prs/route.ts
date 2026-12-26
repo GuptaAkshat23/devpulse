@@ -1,9 +1,9 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { apiErrorResponse, enforceRateLimit } from '@/lib/api-response'
 import { getGitHubAccessToken } from '@/lib/get-access-token'
 import { getRepoPRs } from '@/lib/github-prs'
 import { computeMetrics } from '@/lib/pr-metrics'
-import { RateLimitError } from '@/lib/github-errors'
 import { NextRequest, NextResponse } from 'next/server'
 
 /**
@@ -30,23 +30,16 @@ export async function GET(req: NextRequest) {
     )
   }
 
+  const limited = await enforceRateLimit('prs', session.user.id)
+  if (limited) return limited
+
   try {
     const accessToken = await getGitHubAccessToken(session.user.id)
-    const prs = await getRepoPRs(accessToken, owner, repo)
+    const { prs, truncated } = await getRepoPRs(accessToken, owner, repo)
     const metrics = computeMetrics(prs)
 
-    return NextResponse.json({ prs, metrics })
+    return NextResponse.json({ prs, metrics, truncated })
   } catch (error) {
-    if (error instanceof RateLimitError) {
-      return NextResponse.json(
-        { error: 'Rate limit exceeded', retryAt: error.resetAt },
-        { status: 429 }
-      )
-    }
-    console.error('PR fetch error:', error)
-    return NextResponse.json(
-      { error: 'Failed to fetch PR data' },
-      { status: 500 }
-    )
+    return apiErrorResponse(error, 'Failed to fetch PR data')
   }
 }

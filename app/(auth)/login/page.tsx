@@ -3,20 +3,40 @@
 import Link from 'next/link'
 import { signIn } from 'next-auth/react'
 import { GitPullRequest, GitBranch, ShieldCheck, Zap, BarChart3, Loader2 } from 'lucide-react'
-import { useState } from 'react'
+import { useSearchParams } from 'next/navigation'
+import { Suspense, useState } from 'react'
 
 const perks = [
-  { icon: ShieldCheck, text: 'Read-only GitHub access. No write permissions ever.' },
-  { icon: Zap, text: 'AI summaries generated on your repos in seconds.' },
-  { icon: BarChart3, text: 'Team velocity charts ready on first login.' },
+  { icon: ShieldCheck, text: "DevPulse only reads your data. GitHub's private repo permission also includes write access, which we never use." },
+  { icon: Zap, text: 'AI reviews for your pull requests, on demand.' },
+  { icon: BarChart3, text: 'PR activity and contributor charts for each repo.' },
 ]
 
-export default function LoginPage() {
+function getErrorMessage(error: string): string {
+  switch (error) {
+    case 'AccessDenied':
+    case 'OAuthCallback':
+      return 'GitHub sign-in was cancelled or failed. Please try again.'
+    case 'OAuthAccountNotLinked':
+      return 'That email is already used by another account.'
+    default:
+      return 'Something went wrong while signing in. Please try again.'
+  }
+}
+
+/** Only allows paths within this site, so the URL can't send users elsewhere. */
+function getCallbackUrl(value: string | null): string {
+  return value && /^\/dashboard(?=[/?]|$)/.test(value) ? value : '/dashboard'
+}
+
+function LoginContent() {
+  const searchParams = useSearchParams()
+  const error = searchParams.get('error')
   const [loading, setLoading] = useState(false)
 
   const handleSignIn = async () => {
     setLoading(true)
-    await signIn('github', { callbackUrl: '/dashboard' })
+    await signIn('github', { callbackUrl: getCallbackUrl(searchParams.get('callbackUrl')) })
   }
 
   return (
@@ -40,7 +60,7 @@ export default function LoginPage() {
               Sign in to DevPulse
             </div>
             <div className="mono mt-1 text-xs" style={{ color: 'var(--text-3)' }}>
-              GitHub OAuth · secure · read-only
+              Sign in with GitHub OAuth
             </div>
           </div>
         </div>
@@ -67,6 +87,16 @@ export default function LoginPage() {
 
           <div className="my-5" style={{ borderTop: '1px solid var(--border)' }} />
 
+          {error && (
+            <p
+              role="alert"
+              className="mb-4 rounded-lg px-3 py-2 text-sm"
+              style={{ background: '#2a1a1a', border: '1px solid #f8717133', color: '#f87171' }}
+            >
+              {getErrorMessage(error)}
+            </p>
+          )}
+
           <button
             onClick={handleSignIn}
             disabled={loading}
@@ -82,7 +112,7 @@ export default function LoginPage() {
           </button>
 
           <p className="mono mt-4 text-center text-xs" style={{ color: 'var(--text-3)' }}>
-            By signing in you agree to our terms.
+            You can revoke access any time in your GitHub settings.
           </p>
         </div>
 
@@ -93,5 +123,13 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense>
+      <LoginContent />
+    </Suspense>
   )
 }

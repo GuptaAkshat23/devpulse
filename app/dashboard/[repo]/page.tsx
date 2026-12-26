@@ -27,10 +27,12 @@ import { Suspense } from 'react'
 type PRData = {
   prs: PullRequest[]
   metrics: RepoMetrics
+  truncated: boolean
 }
 
-function formatHours(hours: number): string {
-  if (hours === 0) return '—'
+function formatHours(hours: number | null): string {
+  if (hours === null) return '—'
+  if (hours === 0) return '<1h'
   if (hours < 24) return `${hours}h`
   return `${(hours / 24).toFixed(1)}d`
 }
@@ -49,7 +51,7 @@ function getPRStateStyle(state: PullRequest['state']) {
 function RepoAnalyticsContent() {
   const params = useParams()
   const searchParams = useSearchParams()
-  const { data: session } = useSession()
+  const { data: session, status } = useSession()
   const [data, setData] = useState<PRData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -58,12 +60,15 @@ function RepoAnalyticsContent() {
   const ownerFromUrl = searchParams.get('owner')
   const owner = ownerFromUrl ?? session?.user?.username ?? ''
 
+  const ownerMissing = !owner && status !== 'loading'
+
   useEffect(() => {
     if (!owner) return
     const fetchPRs = async () => {
       setLoading(true)
+      setError(null)
       try {
-        const res = await fetch(`/api/prs?owner=${owner}&repo=${repoName}`)
+        const res = await fetch(`/api/prs?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repoName)}`)
         const json = await res.json()
         if (!res.ok) throw new Error(json.error)
         setData(json)
@@ -95,10 +100,17 @@ function RepoAnalyticsContent() {
           </h1>
           <p className="mono mt-1 text-xs" style={{ color: 'var(--text-3)' }}>
             {owner} · PR analytics
+            {data?.truncated && ` · latest ${data.prs.length} PRs`}
           </p>
         </div>
 
-        {loading && (
+        {ownerMissing && (
+          <p className="text-sm" style={{ color: 'var(--text-2)' }}>
+            Repo owner is missing. Open this repo from the dashboard.
+          </p>
+        )}
+
+        {loading && !ownerMissing && (
           <div className="flex items-center justify-center py-24">
             <Loader2 size={24} className="animate-spin" style={{ color: 'var(--accent)' }} />
           </div>
@@ -118,7 +130,7 @@ function RepoAnalyticsContent() {
             {/* Metric Cards */}
             <div className="mb-8 grid grid-cols-2 gap-3 md:grid-cols-4">
               {[
-                { label: 'Total PRs', value: data.metrics.totalPRs, icon: GitPullRequest, color: 'var(--accent)' },
+                { label: 'Total PRs', value: `${data.metrics.totalPRs}${data.truncated ? '+' : ''}`, icon: GitPullRequest, color: 'var(--accent)' },
                 { label: 'Merge Rate', value: `${data.metrics.mergeRate}%`, icon: GitMerge, color: 'var(--green)' },
                 { label: 'Avg Cycle Time', value: formatHours(data.metrics.avgCycleTimeHours), icon: Clock, color: '#f97316' },
                 { label: 'Avg First Review', value: formatHours(data.metrics.avgTimeToFirstReviewHours), icon: CheckCircle, color: '#60a5fa' },
@@ -200,7 +212,7 @@ function RepoAnalyticsContent() {
                     Pull Requests
                   </span>
                   <span className="mono ml-auto text-xs" style={{ color: 'var(--text-3)' }}>
-                    {data.prs.length} total
+                    {data.prs.length} {data.truncated ? 'latest' : 'total'}
                   </span>
                 </div>
               </div>

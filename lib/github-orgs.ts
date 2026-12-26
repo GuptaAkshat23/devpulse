@@ -1,6 +1,5 @@
 import { getOctokit } from '@/lib/github'
-import { GitHubAPIError, RateLimitError } from '@/lib/github-errors'
-import { RequestError } from '@octokit/request-error'
+import { toGitHubError } from '@/lib/github-errors'
 
 export type GitHubOrg = {
   id: number
@@ -30,16 +29,7 @@ export async function getUserOrgs(
       description: org.description ?? null,
     }))
   } catch (error) {
-    if (error instanceof RequestError) {
-      if (error.status === 403) {
-        const resetAt = new Date(
-          Number(error.response?.headers['x-ratelimit-reset']) * 1000
-        )
-        throw new RateLimitError(resetAt)
-      }
-      throw new GitHubAPIError(error.message, error.status)
-    }
-    throw error
+    throw toGitHubError(error)
   }
 }
 
@@ -78,9 +68,6 @@ export async function getOrgRepos(
       openIssuesCount: repo.open_issues_count ?? 0,
     }))
   } catch (error) {
-    if (error instanceof RequestError) {
-      throw new GitHubAPIError(error.message, error.status)
-    }
-    throw error
+    throw toGitHubError(error)
   }
 }

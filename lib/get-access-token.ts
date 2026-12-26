@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import { decryptToken, TokenUnavailableError } from '@/lib/token-crypto'
 
 /**
  * Retrieves the GitHub access token for a given user
@@ -23,8 +24,8 @@ export async function getGitHubAccessToken(
   })
 
   if (!account?.access_token) {
-    throw new Error(`No GitHub access token found for user ${userId}`)
+    throw new TokenUnavailableError(`No GitHub access token found for user ${userId}`)
   }
 
-  return account.access_token
+  return decryptToken(account.access_token)
 }
