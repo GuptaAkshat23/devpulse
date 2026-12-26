@@ -1,5 +1,6 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { apiErrorResponse } from '@/lib/api-response'
 import { getGitHubAccessToken } from '@/lib/get-access-token'
 import { getOrgRepos } from '@/lib/github-orgs'
 import { NextRequest, NextResponse } from 'next/server'
@@ -20,7 +21,6 @@ export async function GET(req: NextRequest) {
     const repos = await getOrgRepos(accessToken, org)
     return NextResponse.json({ repos, source: 'github' })
   } catch (error) {
-    console.error('Failed to fetch org repos:', error)
-    return NextResponse.json({ error: 'Failed to fetch org repos' }, { status: 500 })
+    return apiErrorResponse(error, 'Failed to fetch org repos')
   }
 }

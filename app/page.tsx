@@ -5,29 +5,23 @@ const features = [
   {
     icon: GitPullRequest,
     label: 'PR Analytics',
-    desc: 'Cycle time, merge rate, and reviewer load across every repo.',
+    desc: 'Cycle time, merge rate, and time to first review for each repo.',
   },
   {
     icon: Zap,
-    label: 'AI Summaries',
-    desc: 'GPT-4o reads every diff and surfaces risk before you do.',
+    label: 'AI Reviews',
+    desc: 'Get a risk level and review points for any PR diff, on demand.',
   },
   {
     icon: BarChart3,
     label: 'Team Velocity',
-    desc: 'Weekly contributor breakdowns with trend lines.',
+    desc: 'Weekly PR activity, plus PRs opened and reviewed per contributor.',
   },
   {
     icon: Bell,
     label: 'Slack Alerts',
-    desc: 'Stale PR nudges and digest emails, zero config.',
+    desc: 'Send a list of stale, unreviewed PRs to your Slack workspace.',
   },
-]
-
-const stats = [
-  { value: '< 2 min', label: 'avg review triage time' },
-  { value: '40 %', label: 'faster merge cycles' },
-  { value: '10 ×', label: 'less context switching' },
 ]
 
 export default function LandingPage() {
@@ -83,7 +77,7 @@ export default function LandingPage() {
             className="inline-block h-1.5 w-1.5 rounded-full"
             style={{ background: 'var(--green)' }}
           />
-          Week 1 · Auth foundation live
+          PR analytics · AI reviews · Slack alerts
         </div>
 
         <h1
@@ -96,8 +90,8 @@ export default function LandingPage() {
         </h1>
 
         <p className="mx-auto mb-10 max-w-xl text-lg leading-relaxed" style={{ color: 'var(--text-2)' }}>
-          DevPulse connects to your GitHub org and turns PR chaos into clean analytics, AI summaries,
-          and proactive Slack alerts.
+          DevPulse connects to your GitHub org and turns PR chaos into clean analytics, AI reviews,
+          and Slack alerts for stale PRs.
         </p>
 
         <Link
@@ -110,23 +104,8 @@ export default function LandingPage() {
           <ArrowRight size={16} />
         </Link>
 
-        {/* Stats row */}
-        <div className="mt-20 grid grid-cols-3 gap-px overflow-hidden rounded-2xl"
-          style={{ border: '1px solid var(--border)', background: 'var(--border)' }}>
-          {stats.map((s) => (
-            <div key={s.label} className="px-6 py-6" style={{ background: 'var(--surface)' }}>
-              <div className="text-3xl font-bold" style={{ color: 'var(--accent)' }}>
-                {s.value}
-              </div>
-              <div className="mono mt-1 text-xs" style={{ color: 'var(--text-3)' }}>
-                {s.label}
-              </div>
-            </div>
-          ))}
-        </div>
-
         {/* Features grid */}
-        <div className="mt-10 grid grid-cols-2 gap-3">
+        <div className="mt-20 grid grid-cols-2 gap-3">
           {features.map((f) => (
             <div
               key={f.label}
@@ -151,7 +130,7 @@ export default function LandingPage() {
       </main>
 
       <footer className="mono relative z-10 py-12 text-center text-xs" style={{ color: 'var(--text-3)' }}>
-        DevPulse · built with Next.js 14 + AI
+        DevPulse · built with Next.js 16 + AI
       </footer>
     </div>
   )

@@ -1,36 +1,23 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { apiErrorResponse, enforceRateLimit } from '@/lib/api-response'
 import { getGitHubAccessToken } from '@/lib/get-access-token'
-import { getPRDiff, formatDiffForAI } from '@/lib/github-diff'
-import { generateText } from 'ai'
-import { createGroq } from '@ai-sdk/groq'
+import { getPRDiff, formatDiffForAI, isPrivateRepo } from '@/lib/github-diff'
+import { AIReviewError, generateReview } from '@/lib/ai-models'
 import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
 
-const groq = createGroq({ apiKey: process.env.GROQ_API_KEY })
+// Room for Gemini to time out and Groq to take over
+export const maxDuration = 90
 
-export async function POST(req: NextRequest) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.id) {
-    return new Response('Unauthorized', { status: 401 })
-  }
+const bodySchema = z.object({
+  owner: z.string().min(1),
+  repo: z.string().min(1),
+  prNumber: z.number().int().positive(),
+  prTitle: z.string().max(500).default(''),
+})
 
-
-  const body = await req.json()
-  const { owner, repo, prNumber, prTitle } =
-    typeof body.prompt === 'string' ? JSON.parse(body.prompt) : body
-
-  if (!owner || !repo || !prNumber) {
-    return new Response('Missing required fields', { status: 400 })
-  }
-
-  try {
-    const accessToken = await getGitHubAccessToken(session.user.id)
-    const files = await getPRDiff(accessToken, owner, repo, prNumber)
-    const diff = formatDiffForAI(files)
-
-    const { text } = await generateText({
-      model: groq('llama-3.3-70b-versatile'),
-      system: `You are an expert code reviewer. Analyze the given PR diff and respond with a JSON object in this exact format:
+const SYSTEM_PROMPT = `You are an expert code reviewer. Analyze the given PR diff and respond with a JSON object in this exact format:
 {
   "summary": "2-3 sentence summary of what this PR does",
   "riskLevel": "low",
@@ -44,18 +31,42 @@ export async function POST(req: NextRequest) {
   ]
 }
 riskLevel must be exactly one of: low, medium, high
-Respond ONLY with the JSON object, no markdown, no extra text.`,
-      messages: [
-        {
-          role: 'user',
-          content: `PR Title: ${prTitle}\n\nDiff:\n${diff}`,
-        },
-      ],
-    })
+Respond ONLY with the JSON object, no markdown, no extra text.`
 
-    return NextResponse.json({ result: text })
+export async function POST(req: NextRequest) {
+  const session = await getServerSession(authOptions)
+  if (!session?.user?.id) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const body = bodySchema.safeParse(await req.json().catch(() => null))
+  if (!body.success) {
+    return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
+  }
+  const { owner, repo, prNumber, prTitle } = body.data
+
+  const limited = await enforceRateLimit('ai-review', session.user.id)
+  if (limited) return limited
+
+  try {
+    const accessToken = await getGitHubAccessToken(session.user.id)
+    const [files, isPrivate] = await Promise.all([
+      getPRDiff(accessToken, owner, repo, prNumber),
+      isPrivateRepo(accessToken, owner, repo),
+    ])
+    const diff = formatDiffForAI(files)
+
+    const review = await generateReview(
+      SYSTEM_PROMPT,
+      `PR Title: ${prTitle}\n\nDiff:\n${diff}`,
+      isPrivate
+    )
+
+    return NextResponse.json({ review })
   } catch (error) {
-    console.error('AI review error:', error)
-    return new Response('Failed to generate review', { status: 500 })
+    if (error instanceof AIReviewError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
+    return apiErrorResponse(error, 'Failed to generate review')
   }
 }

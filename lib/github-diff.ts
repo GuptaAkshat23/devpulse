@@ -1,6 +1,5 @@
 import { getOctokit } from '@/lib/github'
-import { GitHubAPIError, RateLimitError } from '@/lib/github-errors'
-import { RequestError } from '@octokit/request-error'
+import { toGitHubError } from '@/lib/github-errors'
 
 /**
  * A single file's changes within a PR diff.
@@ -41,16 +40,24 @@ export async function getPRDiff(
       patch: file.patch ?? null,
     }))
   } catch (error) {
-    if (error instanceof RequestError) {
-      if (error.status === 403) {
-        const resetAt = new Date(
-          Number(error.response?.headers['x-ratelimit-reset']) * 1000
-        )
-        throw new RateLimitError(resetAt)
-      }
-      throw new GitHubAPIError(error.message, error.status)
-    }
-    throw error
+    throw toGitHubError(error)
+  }
+}
+
+/**
+ * Whether a repo is private. Asked on every review rather than cached,
+ * because it decides which AI provider may see the code.
+ */
+export async function isPrivateRepo(
+  accessToken: string,
+  owner: string,
+  repo: string
+): Promise<boolean> {
+  try {
+    const { data } = await getOctokit(accessToken).rest.repos.get({ owner, repo })
+    return data.private
+  } catch (error) {
+    throw toGitHubError(error)
   }
 }
 
@@ -65,19 +72,22 @@ export function formatDiffForAI(files: PRFile[]): string {
   for (const file of files) {
     if (!file.patch) continue
 
-    const fileSection = `
+    const header = `
 ### ${file.filename} (${file.status})
 +${file.additions} -${file.deletions}
 \`\`\`diff
-${file.patch}
-\`\`\`
 `
-    if (output.length + fileSection.length > MAX_CHARS) {
+    const footer = '\n```\n'
+    const room = MAX_CHARS - output.length - header.length - footer.length
+
+    if (file.patch.length > room) {
+      // Send as much of this file as fits rather than dropping it entirely
+      if (room > 0) output += header + file.patch.slice(0, room) + footer
       output += '\n... (diff truncated for length)'
       break
     }
 
-    output += fileSection
+    output += header + file.patch + footer
   }
 
   return output || 'No diff available'
